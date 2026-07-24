@@ -1,0 +1,55 @@
+dir(0). dir(1). dir(2). dir(3).
+opp(0,1). opp(1,0). opp(2,3). opp(3,2).
+
+obs(X, Y) :- trail(X, Y).
+obs(X, Y) :- enemy_head(X, Y).
+
+{ move(D) } :- dir(D).
+:- not #count { D : move(D) } = 1.
+
+% HARD CONSTRAINTS
+
+% non si può invertire direzione
+:- move(D), my_dir(Curr), opp(D, Curr).
+
+% solo direzioni con destinazioni valide
+has_dest(D) :- dest(D, _, _).
+:- move(D), not has_dest(D).
+
+% non si può andare su un ostacolo
+:- move(D), dest(D, X, Y), obs(X, Y).
+
+% MODALITA'
+
+separated_mode :- separated.
+aggressive_mode :- not separated.
+
+% SOFT CONSTRAINTS
+
+% LIVELLO 4 — sopravvivenza massima
+:~ move(D), no_escape(D). [5000 @ 4]
+
+% LIVELLO 3 evita collisioni immediate se possibile (penalità su celle bersagliate anche dal nemico)
+:~ move(D), dest(D, NX, NY), possible_enemy_dest(NX, NY). [1000 @ 3]
+
+% In modalità aggressiva, se lo spazio scende sotto i 30, priorità alla sopravvivenza
+:~ move(D), aggressive_mode, direction_space(D, MySpace), MySpace < 30, P = (30 - MySpace) * 1000. [P @ 3]
+
+% In modalità separata, se lo spazio scende sotto i 15, massimizza con alta priorità
+:~ move(D), separated_mode, direction_space(D, MySpace), MySpace < 15, P = (15 - MySpace) * 200. [P @ 3]
+
+% LIVELLO 2
+
+% 1. modalità aggressiva:
+:~ move(D), aggressive_mode, direction_space(D, MySpace), P = 4800 - MySpace. [P @ 2] % massimizza spazio sicuro
+:~ move(D), aggressive_mode, enemy_space(D, EnSpace), P = EnSpace * 2. [P @ 2]        % minimizza spazio avversario
+:~ move(D), aggressive_mode, dir_enemy_dist(D, Dist), P = Dist * 150. [P @ 2]         % minimizza dist avversario
+
+% 2. modalità separati:
+:~ move(D), separated_mode, direction_space(D, MySpace), P = 4800 - MySpace. [P @ 2]  % massimizza spazio sicuro
+:~ move(D), separated_mode, free_routes(D, C), P = C * 1000. [P @ 2]                  % segue muro
+
+% LIVELLO 1 — evita lo zigzag
+:~ move(D), my_dir(Curr), D != Curr. [1 @ 1]
+
+#show move/1.

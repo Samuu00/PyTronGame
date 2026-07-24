@@ -1,0 +1,43 @@
+dir(0..3).
+opp(0,1). opp(1,0). opp(2,3). opp(3,2).
+
+{ move(D) : dir(D) } = 1.
+opp_dir(D) :- my_dir(Curr), opp(D, Curr).
+
+% Penalità infinita per i suicidi (muri o retromarcia)
+:~ move(D), space(D, 0). [10000@4, D]
+:~ move(D), opp_dir(D). [10000@4, D]
+
+% Definisce le direzioni valide (spazio > 0 e non retromarcia)
+valid_dir(D) :- space(D, S), S > 0, not opp_dir(D).
+
+% Calcola il massimo Spazio
+valid_space(S) :- space(D, S), valid_dir(D).
+not_max_space(S) :- valid_space(S), valid_space(S1), S < S1.
+max_space(M) :- valid_space(M), not not_max_space(M).
+
+% Calcola il massimo Voronoi
+valid_voronoi(V) :- voronoi(D, V), valid_dir(D).
+not_max_voronoi(V) :- valid_voronoi(V), valid_voronoi(V1), V < V1.
+max_voronoi(M) :- valid_voronoi(M), not not_max_voronoi(M).
+
+% Calcola lo spazio minimo dal nemico
+valid_dist(Dist) :- enemy_dist(D, Dist), valid_dir(D).
+not_min_dist(Dist) :- valid_dist(Dist), valid_dist(Dist1), Dist > Dist1.
+min_dist(Min) :- valid_dist(Min), not not_min_dist(Min).
+
+is_predator :- territory_adv(Adv), Adv > 0.
+
+% Livello 3: Sopravvivenza (Evita i vicoli ciechi imminenti)
+:~ move(D), space(D, S), max_space(M), phase(endgame), Deficit = M - S, valid_dir(D). [Deficit@3, D]
+
+% Livello 2a: Predatorio
+:~ move(D), enemy_dist(D, Dist), min_dist(Min), phase(combat), is_predator, Penalty = Dist - Min, valid_dir(D). [Penalty@2, D]
+
+% Livello 2b: Dominio
+:~ move(D), voronoi(D, V), max_voronoi(MaxV), phase(combat), not is_predator, Deficit = MaxV - V, valid_dir(D). [Deficit@2, D]
+
+% Livello 1: Inerzia (Non fare zigzag se non serve)
+:~ move(D), my_dir(Curr), D != Curr. [1@1, D]
+
+#show move/1.

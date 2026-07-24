@@ -1,0 +1,33 @@
+asseY(0..59). 
+asseX(0..79).
+direzione(0..3). 
+
+posizioneMia(X,Y)    :- my_head(X,Y).
+posizioneNemico(X,Y) :- enemy_head(X,Y).
+muro(X,Y)            :- trail(X,Y).
+
+
+1 <= { move(D) : direzione(D) } <= 1.
+
+nuova_pos(X, Y-1) :- posizioneMia(X,Y), move(0). 
+nuova_pos(X, Y+1) :- posizioneMia(X,Y), move(1). 
+nuova_pos(X-1, Y) :- posizioneMia(X,Y), move(2). 
+nuova_pos(X+1, Y) :- posizioneMia(X,Y), move(3).
+
+intornoNemico(X,Y) :- asseX(X), asseY(Y), posizioneNemico(X1,Y1), 
+                      X >= X1-1, X <= X1+1, Y >= Y1-1, Y <= Y1+1.
+
+
+:- nuova_pos(X,Y), not asseX(X).
+:- nuova_pos(X,Y), not asseY(Y).
+:- nuova_pos(X,Y), muro(X,Y).
+
+
+:~ nuova_pos(X,Y), intornoNemico(X,Y). [1@5, X,Y]
+:~ move(D), valutazione_mossa(D, SpazioFisico, _, _, _), Costo = 4800 - SpazioFisico. [Costo@4, D]
+:~ move(D), valutazione_mossa(D,_,ViciniSafe,_,_). [-ViciniSafe@3, D]
+:~ move(D), valutazione_mossa(D, _, _, SpazioMio, _), Costo = 4800 - SpazioMio. [Costo@2, D]
+:~ move(D), valutazione_mossa(D, _, _, _, DistCentro). [DistCentro@1, D]
+
+
+#show move/1.

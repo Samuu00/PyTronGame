@@ -1,0 +1,320 @@
+%A.M.
+% SEZIONE 1: griglia, adiacenza, players e vincoli hard
+cell(0..79, 0..59).
+adj(X,Y, X+1,Y, right) :- cell(X,Y), X < 79.
+adj(X,Y, X-1,Y, left) :- cell(X,Y), X > 0.
+adj(X,Y, X,Y+1, down) :- cell(X,Y), Y < 59.
+adj(X,Y, X,Y-1, up) :- cell(X,Y), Y > 0.
+
+direction(up). 
+direction(down). 
+direction(left). 
+direction(right).
+opposite(up,down). 
+opposite(down,up).
+opposite(left,right). 
+opposite(right,left).
+
+head_cell(X,Y) :- head(_, X, Y).
+free(X, Y) :- cell(X,Y), not trail(X, Y), not head_cell(X, Y).
+
+% giocatori
+player(p1). player(p2). player(p3). player(p4).
+me(p1).
+enemy(P) :- player(P), not me(P).
+alive_enemies(N) :- #count{P : enemy(P), alive(P)} = N.
+
+% candidati e vincoli hard
+leads_to(right, X+1, Y) :- head(p1,X,Y).
+leads_to(left, X-1, Y) :- head(p1,X,Y).
+leads_to(down, X, Y+1) :- head(p1,X,Y).
+leads_to(up, X, Y-1) :- head(p1,X,Y).
+
+candidate(D, NX, NY) :- leads_to(D, NX,NY), free(NX,NY), cell(NX, NY).
+is_candidate(D) :- candidate(D, _, _).
+
+chosen_move(up) | chosen_move(down) | chosen_move(left) | chosen_move(right).
+:- not #count{D : chosen_move(D)} = 1.
+
+:- chosen_move(D), leads_to(D,X,Y), trail(X, Y).
+:- chosen_move(D), leads_to(D,X,Y), not cell(X, Y).
+:- chosen_move(D), current_direction(CD), opposite(D, CD).
+:- chosen_move(D), leads_to(D,X,Y), head_cell(X, Y).
+
+inf(9999). % distanza "infinita", da fallback quando un percorso non esiste
+
+
+% SEZIONE 2: logica delle regioni (usa la bfs precalcolata su python)
+
+enemy_bfs_exists(X,Y) :- enemy_bfs(X, Y, _).
+
+region_own(X,Y) :- my_bfs(X,Y,MD), enemy_bfs(X,Y, ED), MD < ED.
+region_shared(X,Y) :- my_bfs(X, Y, MD), enemy_bfs(X,Y,ED), MD = ED.
+
+region_own(X,Y) :- my_bfs(X,Y, _), not enemy_bfs_exists(X, Y).
+
+my_bfs_exists(X,Y) :- my_bfs(X, Y, _).
+enemy_region_own(X,Y) :- enemy_bfs(X,Y,ED), my_bfs(X,Y,MD), ED < MD.
+enemy_region_own(X,Y) :- enemy_bfs(X,Y,_), not my_bfs_exists(X,Y).
+
+my_total_region(N) :- #count{X,Y : region_own(X,Y)} = N.
+enemy_total_region(N) :- #count{X,Y : enemy_region_own(X,Y)} = N.
+
+territorial_advantage :- my_total_region(M), enemy_total_region(E), alive_enemies(NumE), M * NumE >= E.
+
+% Classificazione dinamica per ciascun candidato D (chi arriva prima se scegliessimo D?)
+cand_region_own(D, X, Y) :- cand_bfs(D, X, Y, MyD), enemy_bfs(X, Y, ED), MyD < ED.
+cand_region_own(D, X, Y) :- cand_bfs(D, X, Y, _), not enemy_bfs_exists(X, Y).
+cand_region_shared(D, X, Y) :- cand_bfs(D, X, Y, MyD), enemy_bfs(X, Y, ED), MyD = ED.
+
+% Conteggi dinamici per candidato (quante celle own/shared/enemy controllerebbe)
+region_own_count(D, N) :- is_candidate(D), #count{X,Y : cand_region_own(D, X, Y)} = N.
+region_shared_count(D, N) :- is_candidate(D), #count{X,Y : cand_region_shared(D, X, Y)} = N.
+region_own_count(D, 0) :- direction(D), not is_candidate(D).
+region_shared_count(D, 0) :- direction(D), not is_candidate(D).
+
+% in expansion_mode preferisce stare vicino ai muri/scie per non tagliare la mappa
+region_adjustment(D, Adj) :- is_candidate(D), expansion_mode, contact_score(D, C), exits(D, E), Adj = (C * 10).
+region_adjustment(D, Adj) :- is_candidate(D), fill_mode, contact_score(D, C), exits(D, E), Adj = (C * 10) - (E * 5).
+region_adjustment(D, 0) :- is_candidate(D), fight_mode.
+region_adjustment(D, 0) :- direction(D), not is_candidate(D).
+
+% Penalità per evitare collisioni frontali, in fight_mode avendo territorio abbiamo una penalità bassa.
+% Nelle altre modalità, evitiamo la testa nemica a meno che non significhi perdere enormi porzioni di mappa
+danger_penalty(D, 10000) :- leads_to(D,X,Y), high_danger(X, Y).
+danger_penalty(D, 5000) :- leads_to(D,X,Y), unified_cloud(X, Y), not high_danger(X,Y), not fight_mode.
+danger_penalty(D, 50) :- leads_to(D,X,Y), unified_cloud(X, Y), not high_danger(X, Y), fight_mode.
+danger_penalty(D, 0) :- is_candidate(D), leads_to(D, X, Y), not unified_cloud(X,Y).
+danger_penalty(D, 0) :- direction(D), not is_candidate(D).
+
+% Il region score è pesato:
+% 15 punti per cella esclusiva, 5 per condivisa, + spazio libero puro + aggiustamento tattico - pericolo
+region_score(D, S) :- region_own_count(D,O), region_shared_count(D, Shared),
+    space_score(D, Space), region_adjustment(D, Adj), danger_penalty(D, DangerPenalty),
+    S = 15*O + 5*Shared + Space + Adj - DangerPenalty.
+
+
+
+% SEZIONE 3: macchina a stati (mutuamente esclusiva)
+fill_mode :- alive_enemies(0).
+fill_mode :- isolated.
+fight_mode :- not fill_mode, has_enemy_nearby, territorial_advantage.
+
+% Fight si attiva a medio raggio: nemico entro 12 passi BFS o Manhattan
+has_enemy_nearby :- my_bfs(X, Y, MD), enemy_bfs(X,Y, ED), MD + ED <= 12.
+has_enemy_nearby :- alive(P), enemy(P), head(P, EX, EY), diff_hx(EX, DX), diff_hy(EY, DY), DX + DY <= 12.
+expansion_mode :- not fill_mode, not fight_mode.
+
+
+% SEZIONE 4: Spazio e raggiungibilità (usa cand_bfs precalcolato)
+reachable(D, X, Y) :- cand_bfs(D, X, Y,_).
+
+space_score(D, N) :- is_candidate(D), #count{X,Y : cand_bfs(D,X, Y, _)} = N.
+space_score(D, 0) :- direction(D), not is_candidate(D).
+
+% Uscite dalla cella candidata
+valid_exit_cell(D, X2, Y2) :- candidate(D, NX, NY), adj(NX, NY, X2, Y2, _), free(X2, Y2), adj(X2, Y2, X3, Y3, _), free(X3, Y3), X3 != NX.
+valid_exit_cell(D, X2, Y2) :- candidate(D, NX, NY), adj(NX, NY, X2, Y2, _), free(X2, Y2), adj(X2, Y2, X3, Y3, _), free(X3, Y3), Y3 != NY.
+exits(D, N) :- candidate(D, NX, NY), #count{X2, Y2 : valid_exit_cell(D, X2, Y2)} = N.
+exits(D, 0) :- direction(D), not is_candidate(D).
+
+% Contact point: confine region (celle condivise = frontiera)
+contact_point(X, Y) :- region_shared(X, Y).
+% Fallback: se non ci sono celle shared, usa il punto nemico più vicino
+contact_point(X, Y) :- not shared_exists, my_bfs(X, Y, _), enemy_bfs(X, Y, _), enemy_bfs(X,Y, ED), min_enemy_bfs_val(ED).
+shared_exists :- region_shared(_,_).
+min_enemy_bfs_val(M) :- #min{D : enemy_bfs(_,_,D)} = M.
+
+% Shell seeds: celle libere adiacenti ai contact points
+shell_seed(D, X, Y) :- is_candidate(D), contact_point(CX, CY), adj(CX, CY, X, Y,_), free(X, Y).
+shell_seed_cell(X, Y) :- shell_seed(_, X, Y).
+
+% Distanza A* dal candidato alle shell seeds
+shell_reachable(D) :- cand_bfs(D,SX,SY,_), shell_seed_cell(SX,SY).
+min_astar_shell(D, MinDist) :- is_candidate(D), #min{Dist : cand_bfs(D,SX,SY,Dist), shell_seed_cell(SX,SY)} = MinDist.
+min_astar_shell(D, INF) :- is_candidate(D), not shell_reachable(D), inf(INF).
+min_astar_shell(D, INF) :- direction(D), not is_candidate(D), inf(INF).
+
+
+% SEZIONE 5: fill mode
+% Compattezza e muri
+wall_sides(D, Cont2) :- candidate(D, NX, NY), #count{0 : NX = 79; 1 : NX = 0; 2 : NY = 59; 3 : NY = 0} = Cont2.
+contact_score(D, C) :- candidate(D, NX, NY), #count{D2 : adj(NX,NY,X2,Y2,D2), my_trail_age(X2, Y2, Age), Age > 4} = Cont1, wall_sides(D, Cont2), C = Cont1 + Cont2.
+
+space_is_tight :- candidate(D, _, _), space_score(D,S), S < 5.
+near_dead_end(D) :- exits(D, N), N < 2.
+
+% fillare i buchi
+adj_own_trail(D) :- candidate(D, NX, NY), adj(NX, NY, X2, Y2, _), my_trail_age(X2, Y2, Age), Age > 4.
+
+adj_border(D) :- candidate(D, NX, _), NX = 0.
+adj_border(D) :- candidate(D, NX, _), NX = 79.
+adj_border(D) :- candidate(D, _, NY), NY = 0.
+adj_border(D) :- candidate(D, _, NY), NY = 59.
+
+gap_near(D, N) :- candidate(D, NX, NY), #count{X2, Y2 : adj(NX, NY, X2, Y2, _), free(X2, Y2), not my_trail(X2, Y2), not enemy_trail(X2, Y2)} = N.
+
+% Potenziale bonus (celle raggiungibili adiacenti a scia nemica)
+reachable_adj_enemy(D, X, Y) :- reachable(D, X, Y), adj(X, Y, X2, Y2, _), enemy_trail(X2, Y2).
+potential_bonus(D, N) :- is_candidate(D), #count{X, Y : reachable_adj_enemy(D, X, Y)} = N.
+potential_bonus(D, 0) :- direction(D), not is_candidate(D).
+
+% Obiettivo fill: terminare contro la scia nemica
+adj_enemy_cell(X, Y) :- free(X, Y), adj(X, Y, EX, EY, _), enemy_trail(EX, EY).
+
+enemy_trail_reachable(D) :- cand_bfs(D, X, Y, _), adj_enemy_cell(X, Y).
+
+min_astar_enemy_trail(D, MinDist) :- is_candidate(D), enemy_trail_reachable(D), #min{Dist : cand_bfs(D, X, Y, Dist), adj_enemy_cell(X, Y)} = MinDist.
+min_astar_enemy_trail(D, 0) :- is_candidate(D), not enemy_trail_reachable(D).
+min_astar_enemy_trail(D, 0) :- direction(D), not is_candidate(D).
+
+% Tagliare fuori la scia nemica è vietato se era raggiungibile
+cuts_off_enemy_trail(D) :- is_candidate(D), enemy_trail_reachable(_), not enemy_trail_reachable(D).
+
+% Parità scacchiera: "bianca" = stessa parità X e Y (entrambi pari o entrambi dispari)
+is_white_cell(X,Y) :- cell(X,Y), X/2* 2 = X, Y/2*2 = Y.
+is_white_cell(X,Y) :- cell(X,Y), X/2*2 != X, Y/2*2 != Y.
+
+% Conta bianche/nere raggiungibili entro 10 passi BFS (per la parità)
+white_count(D, W) :- is_candidate(D), #count{X,Y : cand_bfs(D, X, Y, Dist), Dist <= 10, is_white_cell(X, Y)} = W.
+black_count(D, B) :- is_candidate(D), #count{X,Y : cand_bfs(D, X, Y, Dist), Dist <= 10, not is_white_cell(X, Y)} = B.
+white_count(D, 0) :- direction(D), not is_candidate(D).
+black_count(D, 0) :- direction(D), not is_candidate(D).
+
+% parità: peggioriamo se atterriamo sulla minoranza
+% se W > B (troppe bianche) o B > W (troppe nere): peggiora
+worsens_parity(D) :- fill_mode, candidate(D, NX,NY), white_count(D, W), black_count(D,B), W > B, not is_white_cell(NX, NY).
+worsens_parity(D) :- fill_mode, candidate(D,NX, NY), white_count(D, W), black_count(D, B), B > W, is_white_cell(NX,NY).
+
+% zone di collisione nemica
+crash_zone(X,Y) :- alive(EnemyA), enemy(EnemyA), alive(EnemyB), enemy(EnemyB), EnemyA < EnemyB, head(EnemyA, AX, AY), head(EnemyB, BX, BY), adj(AX,AY,X,Y,_), adj(BX,BY,X,Y,_), free(X, Y).
+opp_score(D, N) :- candidate(D, NX, NY), #count{X, Y : crash_zone(X, Y), adj(NX,NY,X,Y,_)} = N.
+
+% preferisce alto contatto con muri/scie
+is_straight(D, 1) :- current_direction(D).
+is_straight(D, 0) :- is_candidate(D), current_direction(CD), D != CD.
+
+greedy_fill_score(D, S) :- contact_score(D, C), wall_sides(D, W), exits(D, E), is_straight(D, Str), S = 4*C + 3*W - E + 2*Str.
+
+% Anti-partizionamento: rileva quando una direzione perde molto spazio (Globale)
+max_space(M) :- #max{S : space_score(_, S)} = M.
+significant_space_loss(D) :- space_score(D, S), max_space(M), M - S >= 50.
+
+
+% SEZIONE 6: fight mode + minimax
+% Pericolo locale (enemy_horizon1: solo 1 passo, calcolato in ASP. niente recursione)
+enemy_horizon1(P, X, Y) :- alive(P), enemy(P), head(P,EX,EY), adj(EX,EY, X,Y, _), free(X,Y).
+unified_cloud(X, Y) :- enemy_horizon1(_, X, Y).
+high_danger(X, Y) :- free(X,Y), #count{P : enemy_horizon1(P, X, Y)} >= 2.
+
+% Danger levels per candidato (usando enemy_bfs precalcolato)
+dest_danger_1(D) :- candidate(D, NX, NY), enemy_horizon1(_, NX, NY).
+dest_danger_2(D) :- candidate(D, NX, NY), enemy_bfs(NX, NY, ED), ED <= 2.
+my_advantage(D) :- candidate(D, _, _), not dest_danger_2(D).
+
+% Celle sicure: raggiungibili dal candidato e non toccate dal nemico entro 12
+touched_by_enemy(X,Y) :- enemy_bfs(X,Y,ED), ED <= 12.
+
+% Territorio nemico: celle toccate dal nemico che noi non raggiungiamo
+enemy_territory_score(D, N) :- is_candidate(D), #count{X,Y : touched_by_enemy(X,Y), not reachable(D,X,Y)} = N.
+enemy_territory_score(D,0) :- direction(D), not is_candidate(D).
+
+% Distanza A* al nemico (per attaccare direttamente)
+enemy_head_reachable(D) :- cand_bfs(D, X, Y, _), enemy_horizon1(_, X, Y).
+min_astar_enemy_head(D, MinDist) :- is_candidate(D), enemy_head_reachable(D), #min{Dist : cand_bfs(D, X, Y, Dist), enemy_horizon1(_, X, Y)} = MinDist.
+min_astar_enemy_head(D, INF) :- is_candidate(D), not enemy_head_reachable(D), inf(INF).
+min_astar_enemy_head(D, INF) :- direction(D), not is_candidate(D), inf(INF).
+
+% minimax approssimato in ASP
+% Celle region "nostre" a rischio: il nemico è a <=2 passi dal renderle sue
+minimax_risk(D, N) :- is_candidate(D), #count{X,Y : cand_bfs(D,X,Y,MyD), enemy_bfs(X, Y, ED), MyD < ED, ED - MyD <= 2} = N.
+minimax_risk(D, 0) :- direction(D), not is_candidate(D).
+
+% Territorio sicuro minimax: celle nostre con buon margine (nemico lontano >=3 passi)
+minimax_safe_territory(D, N) :- is_candidate(D), #count{X, Y : cand_bfs(D,X,Y,MyD), enemy_bfs(X, Y, ED), MyD + 3 < ED} = N.
+minimax_safe_territory(D, 0) :- direction(D), not is_candidate(D).
+
+
+% SEZIONE 7: weak constraints
+region_penalty(D, Penalty) :- region_score(D, S), max_region(M), Penalty = M - S.
+max_region(M) :- #max{S : region_score(_, S)} = M.
+
+space_penalty(D, Penalty) :- space_score(D, N), Penalty = 5000 - N.
+max_bonus(M) :- #max{N : potential_bonus(_, N)} = M.
+bonus_penalty(D, Penalty) :- potential_bonus(D, N), max_bonus(M), Penalty = M - N.
+contact_penalty(D, Penalty) :- contact_score(D, C), Penalty = 4 - C.
+
+gap_penalty(D, Penalty) :- gap_near(D, N), Penalty = 4 - N.
+opp_penalty(D, Penalty) :- opp_score(D, S), Penalty = 100 - S.
+
+minimax_penalty(D, Penalty) :- minimax_safe_territory(D, N), max_minimax(M), Penalty = M -N.
+minimax_calculated :- minimax_safe_territory(_, _).
+max_minimax(M) :- minimax_calculated, #max{N : minimax_safe_territory(_, N)} = M.
+max_minimax(0) :- not minimax_calculated.
+
+greedy_penalty(D, Penalty) :- greedy_fill_score(D, S), max_greedy(M), Penalty = M-S.
+max_greedy(M) :- #max{S : greedy_fill_score(_, S)} = M.
+
+max_enemy_trail_dist(M) :- #max{Dist : min_astar_enemy_trail(_, Dist)} = M.
+enemy_trail_dist_penalty(D,Penalty) :- min_astar_enemy_trail(D, Dist),
+    max_enemy_trail_dist(M), Penalty = M - Dist.
+
+% @7: Sopravvivenza immediata (massima priorità)
+:~ chosen_move(D), not fill_mode, near_dead_end(D). [1@7, D]
+:~ chosen_move(D), fill_mode, cuts_off_enemy_trail(D). [1@7, D]
+% @7: Anti-partizionamento Globale (NON tagliare il proprio spazio in modo letale)
+:~ chosen_move(D), significant_space_loss(D),
+   space_score(D, S), max_space(M). [(M - S) @7, D]
+
+% @6: region per fight/expansion, Spazio per fill (mode-aware)
+:~ chosen_move(D), not fill_mode, region_penalty(D, Penalty). [Penalty @6, D]
+:~ chosen_move(D), fill_mode, space_penalty(D, Penalty). [Penalty @6, D]
+
+% @5: Minimax (worst-case territory sicuro)
+:~ chosen_move(D), fight_mode, minimax_penalty(D, Penalty). [Penalty @5, D]
+:~ chosen_move(D), fight_mode, minimax_risk(D, Risk). [Risk @5, D]
+
+% @4: Strategie di gioco (fight, fill, expansion), mutuamente esclusive
+% expansion_mode
+:~ chosen_move(D), expansion_mode, current_direction(CD), D != CD. [1 @4, D]
+
+% fill_mode
+:~ chosen_move(D), fill_mode, contact_penalty(D, Penalty). [3 * Penalty @4, D]
+:~ chosen_move(D), fill_mode, not adj_own_trail(D). [2 @4, D]
+:~ chosen_move(D), fill_mode, not adj_border(D). [1 @4, D]
+:~ chosen_move(D), fill_mode, bonus_penalty(D, Penalty). [Penalty @4, D]
+:~ chosen_move(D), fill_mode, greedy_penalty(D, Penalty). [Penalty @4, D]
+
+% fight_mode/aggressivo: punta al nemico, non a scappare
+:~ chosen_move(D), fight_mode, current_direction(CD), D != CD. [2@4, D]
+:~ chosen_move(D), fight_mode, enemy_territory_score(D, N). [N@4, D]
+
+% La bussola verso le celle blu/arancioni DEVE competere con il region al livello @6
+:~ chosen_move(D), fight_mode, min_astar_shell(D,Dist), Dist < 9999. [Dist * 15 @6, D]
+:~ chosen_move(D), expansion_mode, min_astar_shell(D, Dist), Dist < 9999. [Dist * 15 @6, D]
+
+% In fight, punta dritto alla testa del nemico come istinto secondario
+:~ chosen_move(D), fight_mode, min_astar_enemy_head(D, Dist), Dist < 9999. [Dist * 5 @5, D]
+% In fill, massimizza la distanza dalla scia nemica (per avere possibilita di prendere territorio il territorio nemico in caso il player morisse)
+:~ chosen_move(D), fill_mode, enemy_trail_dist_penalty(D, Penalty). [Penalty @1,D]
+
+% @2: Spazio locale (BFS precalcolata)
+:~ chosen_move(D), not fill_mode, space_penalty(D, Penalty). [Penalty@2, D]
+
+% @1: Parità, varco, opportunismo
+:~ chosen_move(D), fight_mode, not my_advantage(D). [2@1, D]
+:~ chosen_move(D), fight_mode, dest_danger_1(D). [2@1, D]
+:~ chosen_move(D), fill_mode, worsens_parity(D). [1@1, D]
+:~ chosen_move(D), fill_mode, gap_near(D, N), N > 0, gap_penalty(D, Penalty). [Penalty@1, D]
+:~ chosen_move(D), opp_penalty(D, Penalty). [Penalty @1, D]
+:~ chosen_move(D), fill_mode, near_dead_end(D). [1@1, D]
+:~ chosen_move(D), fill_mode, space_is_tight, current_direction(CD), D != CD. [1@1, D]
+
+
+% SEZIONE 8: output e debug
+move(0) :- chosen_move(up).
+move(1) :- chosen_move(down).
+move(2) :- chosen_move(left).
+move(3) :- chosen_move(right).
+
+#show move/1.

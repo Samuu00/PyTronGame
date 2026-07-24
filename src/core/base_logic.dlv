@@ -1,0 +1,44 @@
+% tron_ai.dlv
+% Logica decisionale dell'agente Tron tramite DLV2
+
+% 0: UP, 1: DOWN, 2: LEFT, 3: RIGHT
+dir(0). dir(1). dir(2). dir(3).
+
+% Direzioni opposte (per evitare inversioni a U)
+opp(0, 1). opp(1, 0).
+opp(2, 3). opp(3, 2).
+
+% Dimensioni della griglia (COLS=80, ROWS=60)
+cell(0..79, 0..59).
+
+% Regole di adiacenza
+adj(X, Y, X, Y-1, 0) :- cell(X,Y), Y>0.
+adj(X, Y, X, Y+1, 1) :- cell(X,Y), Y<59.
+adj(X, Y, X-1, Y, 2) :- cell(X,Y), X>0.
+adj(X, Y, X+1, Y, 3) :- cell(X,Y), X<79.
+
+% Supporto per la sicurezza delle regole
+is_adj(X, Y, D) :- adj(X, Y, _, _, D).
+
+% Scelta della direzione
+{ move(D) } :- dir(D).
+:- not #count { D : move(D) } = 1.
+
+% Cella di destinazione calcolata in base alla mossa
+dest(NX, NY) :- move(D), my_head(X, Y), adj(X, Y, NX, NY, D).
+
+% --- HARD CONSTRAINTS ---
+
+% 1. Non invertire la rotta
+:- move(D), my_dir(Curr), opp(D, Curr).
+
+% 2. Non sbattere contro i muri dell'arena
+:- move(D), my_head(X, Y), not is_adj(X, Y, D).
+
+% 3. Non sbattere contro le scie
+:- dest(X, Y), trail(X, Y).
+
+% 4. Non collidere con la testa del nemico
+:- dest(X, Y), enemy_head(X, Y).
+
+#show move/1.
